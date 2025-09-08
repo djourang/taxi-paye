@@ -2,14 +2,13 @@
 
 import { useEffect, useMemo, useState } from "react";
 
-/* Champ numérique */
+/* ---- Petit champ numérique réutilisable ---- */
 type NumInputProps = {
   label: string;
   value: string;
   onChange: (v: string) => void;
   id: string;
   suffix?: string;
-  min?: number;
   step?: number | string;
 };
 function NumInput({
@@ -18,7 +17,6 @@ function NumInput({
   onChange,
   id,
   suffix,
-  min,
   step = "0.01",
 }: NumInputProps) {
   return (
@@ -30,7 +28,6 @@ function NumInput({
           inputMode="decimal"
           type="number"
           step={step}
-          min={min}
           className="w-full rounded-xl border border-gray-300 px-3 py-2 pr-10 outline-none focus:ring-2 focus:ring-blue-500"
           value={value}
           onChange={(e) => onChange(e.target.value)}
@@ -45,25 +42,66 @@ function NumInput({
   );
 }
 
-/* Format monétaire (CAD) */
+/* ---- Format monétaire (CAD) ---- */
 const fmt = new Intl.NumberFormat("fr-CA", {
   style: "currency",
   currency: "CAD",
   maximumFractionDigits: 2,
 });
 
-/* Storage key */
-const STORAGE_KEY = "taxi-paye-simple-v4";
-
-/* Taux par défaut calibrés sur ton exemple (284,80 $ de brut) */
-const DEFAULT_RATES = {
-  fed: (25.97 / 284.8) * 100, // ≈ 9.11868 %
-  prov: (31.06 / 284.8) * 100, // ≈ 10.90590 %
-  rrq: (17.29 / 284.8) * 100, // ≈ 6.07093 %
-  rrq2: 0, // 0 %
-  ae: (1.41 / 284.8) * 100, // ≈ 0.49508 %
-  rqap: (3.73 / 284.8) * 100, // ≈ 1.30969 %
+/* ---- Helpers ---- */
+const n = (v: string) => {
+  const x = parseFloat(String(v ?? "").replace(",", "."));
+  return Number.isFinite(x) ? x : 0;
 };
+
+/* ---- Taux par défaut échelonnés (dérivés de tes 3 exemples) ----
+   - Féd & Prov varient avec le brut (paliers simples)
+   - RRQ/AE/RQAP quasiment constants dans tes exemples
+   - RRQ2 = 0 %
+*/
+type Rates = {
+  fed: number;
+  prov: number;
+  rrq: number;
+  ae: number;
+  rqap: number;
+  rrq2: number;
+};
+
+function defaultRatesFromBrut(brut: number): Rates {
+  // Féd & Prov déjà en paliers (dérivés de tes exemples)
+  let fed: number, prov: number;
+  if (brut <= 160) {
+    fed = 5.8765; // ex.1
+    prov = 6.6972; // ex.1
+  } else if (brut < 220) {
+    fed = 6.8608; // ex.3
+    prov = 7.9594; // ex.3
+  } else {
+    fed = 9.1187; // ex.2
+    prov = 10.9059; // ex.2
+  }
+
+  // ✅ RRQ en paliers (corrigé)
+  let rrq: number;
+  if (brut <= 160) {
+    rrq = 5.8138; // ex.1 -> 159,62 × 5,8138% = 9,28 $
+  } else if (brut < 220) {
+    rrq = 5.9177; // ex.3
+  } else {
+    rrq = 6.0709; // ex.2
+  }
+
+  // Les autres sont stables dans tes exemples
+  const ae = 1.31; // ≈ 1,31%
+  const rqap = 0.494; // ≈ 0,494%
+  const rrq2 = 0.0; // non appliqué
+
+  return { fed, prov, rrq, ae, rqap, rrq2 };
+}
+
+const STORAGE_KEY = "taxi-paye-inputs-v1";
 
 export default function Page() {
   /* Entrées */
@@ -73,21 +111,7 @@ export default function Page() {
   const [sts, setSts] = useState("");
   const [essence, setEssence] = useState("");
 
-  /* Taux (%) éditables */
-  const [pctFed, setPctFed] = useState(DEFAULT_RATES.fed.toFixed(4));
-  const [pctProv, setPctProv] = useState(DEFAULT_RATES.prov.toFixed(4));
-  const [pctRrq, setPctRrq] = useState(DEFAULT_RATES.rrq.toFixed(4));
-  const [pctRrq2, setPctRrq2] = useState(DEFAULT_RATES.rrq2.toFixed(4));
-  const [pctAe, setPctAe] = useState(DEFAULT_RATES.ae.toFixed(4));
-  const [pctRqap, setPctRqap] = useState(DEFAULT_RATES.rqap.toFixed(4));
-
-  /* Helpers */
-  const n = (v: string) => {
-    const x = parseFloat(String(v ?? "").replace(",", "."));
-    return Number.isFinite(x) ? x : 0;
-  };
-
-  /* Charger depuis localStorage */
+  /* Charger/sauver les champs (optionnel, juste confort) */
   useEffect(() => {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -98,48 +122,18 @@ export default function Page() {
       setCoupons(d.coupons ?? "");
       setSts(d.sts ?? "");
       setEssence(d.essence ?? "");
-      setPctFed(d.pctFed ?? DEFAULT_RATES.fed.toFixed(4));
-      setPctProv(d.pctProv ?? DEFAULT_RATES.prov.toFixed(4));
-      setPctRrq(d.pctRrq ?? DEFAULT_RATES.rrq.toFixed(4));
-      setPctRrq2(d.pctRrq2 ?? DEFAULT_RATES.rrq2.toFixed(4));
-      setPctAe(d.pctAe ?? DEFAULT_RATES.ae.toFixed(4));
-      setPctRqap(d.pctRqap ?? DEFAULT_RATES.rqap.toFixed(4));
     } catch {}
   }, []);
-
-  /* Sauvegarde auto */
   useEffect(() => {
-    const data = {
-      sev,
-      visa,
-      coupons,
-      sts,
-      essence,
-      pctFed,
-      pctProv,
-      pctRrq,
-      pctRrq2,
-      pctAe,
-      pctRqap,
-    };
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({ sev, visa, coupons, sts, essence })
+      );
     } catch {}
-  }, [
-    sev,
-    visa,
-    coupons,
-    sts,
-    essence,
-    pctFed,
-    pctProv,
-    pctRrq,
-    pctRrq2,
-    pctAe,
-    pctRqap,
-  ]);
+  }, [sev, visa, coupons, sts, essence]);
 
-  /* Calculs */
+  /* Calculs de base */
   const b1 = n(sev); // Total SEV
   const b2 = n(visa);
   const b3 = n(coupons);
@@ -152,40 +146,27 @@ export default function Page() {
     [b1, b2, b3, b4, b5, payeBrute]
   ); // hors paie
 
-  /* Déductions depuis les % (sur la paye brute) */
-  const dFed = useMemo(
-    () => payeBrute * (n(pctFed) / 100),
-    [payeBrute, pctFed]
-  );
-  const dProv = useMemo(
-    () => payeBrute * (n(pctProv) / 100),
-    [payeBrute, pctProv]
-  );
-  const dRrq = useMemo(
-    () => payeBrute * (n(pctRrq) / 100),
-    [payeBrute, pctRrq]
-  );
-  const dRrq2 = useMemo(
-    () => payeBrute * (n(pctRrq2) / 100),
-    [payeBrute, pctRrq2]
-  );
-  const dAe = useMemo(() => payeBrute * (n(pctAe) / 100), [payeBrute, pctAe]);
-  const dRqap = useMemo(
-    () => payeBrute * (n(pctRqap) / 100),
-    [payeBrute, pctRqap]
-  );
+  /* Taux auto selon le brut */
+  const rates = useMemo(() => defaultRatesFromBrut(payeBrute), [payeBrute]);
+
+  /* Déductions (montants) — calculées sur la paye brute */
+  const dFed = payeBrute * (rates.fed / 100);
+  const dProv = payeBrute * (rates.prov / 100);
+  const dRrq = payeBrute * (rates.rrq / 100);
+  const dRrq2 = payeBrute * (rates.rrq2 / 100);
+  const dAe = payeBrute * (rates.ae / 100);
+  const dRqap = payeBrute * (rates.rqap / 100);
 
   const totalDeductions = dFed + dProv + dRrq + dRrq2 + dAe + dRqap;
   const payeNette = Math.max(0, payeBrute - totalDeductions);
 
-  /* Qui paie ? */
+  /* Qui paie ? (avant déductions) */
   const badge =
     solde > 0
       ? "Le conducteur paie le propriétaire"
       : solde < 0
       ? "Le propriétaire paie le conducteur"
       : "Aucun versement";
-
   const badgeColor =
     solde > 0
       ? "border-emerald-200 text-emerald-800 bg-emerald-50"
@@ -193,21 +174,19 @@ export default function Page() {
       ? "border-amber-200 text-amber-800 bg-amber-50"
       : "border-gray-200 text-gray-700 bg-gray-50";
 
-  /* ➜ Résultat après déductions (court et clair) */
-  // Règle métier : les déductions sont toujours conducteur → propriétaire.
-  // On ajuste donc: résultat_après_déductions = solde + total_déductions
+  /* Résultat après déductions (petite carte colorée, très courte) */
+  // Règle métier demandée : les déductions sont toujours conducteur → propriétaire.
+  // Donc on ajuste : résultat_après_déductions = solde + total_déductions
   const soldeApresDeductions = useMemo(
     () => solde + totalDeductions,
     [solde, totalDeductions]
   );
-
   const apresBadge =
     soldeApresDeductions > 0
       ? "Après déductions : le conducteur paie le propriétaire"
       : soldeApresDeductions < 0
       ? "Après déductions : le propriétaire paie le conducteur"
       : "Après déductions : aucun versement";
-
   const apresColor =
     soldeApresDeductions > 0
       ? "bg-emerald-50 border-emerald-200 text-emerald-900"
@@ -222,12 +201,6 @@ export default function Page() {
     setCoupons("");
     setSts("");
     setEssence("");
-    setPctFed(DEFAULT_RATES.fed.toFixed(4));
-    setPctProv(DEFAULT_RATES.prov.toFixed(4));
-    setPctRrq(DEFAULT_RATES.rrq.toFixed(4));
-    setPctRrq2(DEFAULT_RATES.rrq2.toFixed(4));
-    setPctAe(DEFAULT_RATES.ae.toFixed(4));
-    setPctRqap(DEFAULT_RATES.rqap.toFixed(4));
     localStorage.removeItem(STORAGE_KEY);
   };
 
@@ -240,7 +213,7 @@ export default function Page() {
 
         <p className="text-sm text-gray-800 mb-6">
           Calcule la <strong>Paye 40%</strong> (brute), applique les{" "}
-          <strong>déductions (Québec)</strong> pour afficher la
+          <strong>déductions (Québec)</strong> pour la
           <strong> paye nette</strong>, et montre le{" "}
           <strong>solde après avances</strong> pour savoir{" "}
           <strong>qui paie qui</strong>.
@@ -305,90 +278,12 @@ export default function Page() {
             </span>
           </div>
         </div>
-        {/* ➕ PETITE SECTION : Résultat après déductions (colorée) */}
-        <div
-          className={`mt-6 rounded-2xl border shadow p-4 sm:p-5 ${apresColor}`}
-        >
-          <h2 className="text-lg font-semibold mb-2">
-            Résultat après déductions
-          </h2>
-          <p className="text-sm opacity-90 mb-3">
-            Les déductions sont remises par le conducteur au propriétaire. On
-            ajuste donc le résultat :
-            <span className="font-medium">
-              {" "}
-              déductions + solde = résultat après déductions
-            </span>
-            .
-          </p>
 
-          <div className="flex items-center justify-between py-1">
-            <span>Déductions retenues (conducteur → propriétaire)</span>
-            <span className="font-semibold">{fmt.format(totalDeductions)}</span>
-          </div>
-
-          <div className="flex items-center justify-between py-1">
-            <span>Solde (avant déductions)</span>
-            <span className="font-semibold">{fmt.format(solde)}</span>
-          </div>
-
-          <div className="mt-3 flex items-center justify-between border-t pt-3">
-            <span className="text-base font-medium">{apresBadge}</span>
-            <span className="text-base font-semibold">
-              {fmt.format(Math.abs(soldeApresDeductions))}
-            </span>
-          </div>
-        </div>
-        {/* Déductions (calculées) */}
+        {/* Déductions (montants calculés automatiquement) */}
         <div className="mt-6 rounded-2xl border border-gray-200 bg-white shadow p-4 sm:p-5">
           <h2 className="text-lg font-medium mb-3">Déductions sur la paye</h2>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <NumInput
-              id="pfed"
-              label="Impôt féd. (%)"
-              value={pctFed}
-              onChange={setPctFed}
-              suffix="%"
-            />
-            <NumInput
-              id="pprov"
-              label="Impôt prov. (%)"
-              value={pctProv}
-              onChange={setPctProv}
-              suffix="%"
-            />
-            <NumInput
-              id="prrq"
-              label="RRQ (%)"
-              value={pctRrq}
-              onChange={setPctRrq}
-              suffix="%"
-            />
-            <NumInput
-              id="prrq2"
-              label="RRQ2 (%)"
-              value={pctRrq2}
-              onChange={setPctRrq2}
-              suffix="%"
-            />
-            <NumInput
-              id="pae"
-              label="AE (%)"
-              value={pctAe}
-              onChange={setPctAe}
-              suffix="%"
-            />
-            <NumInput
-              id="prqap"
-              label="RQAP (%)"
-              value={pctRqap}
-              onChange={setPctRqap}
-              suffix="%"
-            />
-          </div>
-
-          <div className="mt-5 rounded-xl border border-gray-100 bg-gray-50 p-3">
+          <div className="rounded-xl border border-gray-100 bg-gray-50 p-3">
             <div className="flex items-center justify-between text-sm py-1">
               <span>Impôt féd</span>
               <span>{fmt.format(dFed)}</span>
@@ -421,6 +316,34 @@ export default function Page() {
                 {fmt.format(totalDeductions)}
               </span>
             </div>
+
+            <div className="mt-2 flex items-center justify-between">
+              <span className="text-gray-900 font-medium">Paye nette</span>
+              <span className="font-semibold">{fmt.format(payeNette)}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* ✅ Petite carte : Résultat après déductions */}
+        <div
+          className={`mt-6 rounded-2xl border shadow p-4 sm:p-5 ${apresColor}`}
+        >
+          <h2 className="text-lg font-semibold mb-2">
+            Résultat après déductions
+          </h2>
+          <div className="flex items-center justify-between py-1">
+            <span>Déductions (conducteur → propriétaire)</span>
+            <span className="font-semibold">{fmt.format(totalDeductions)}</span>
+          </div>
+          <div className="flex items-center justify-between py-1">
+            <span>Solde (avant déductions)</span>
+            <span className="font-semibold">{fmt.format(solde)}</span>
+          </div>
+          <div className="mt-3 flex items-center justify-between border-t pt-3">
+            <span className="text-base font-medium">{apresBadge}</span>
+            <span className="text-base font-semibold">
+              {fmt.format(Math.abs(soldeApresDeductions))}
+            </span>
           </div>
         </div>
 
@@ -435,9 +358,8 @@ export default function Page() {
         </div>
 
         <p className="mt-4 text-xs text-gray-500">
-          Exemple rapide : SEV 712, VISA 437,96 → paye brute 284,80 ; déductions
-          79,46 ; solde −10,76 → après déductions : 79,46 − 10,76 = 68,70 →
-          <strong>le conducteur paie le propriétaire 68,70 $</strong>.
+          Les taux par défaut sont déduits de tes exemples et s’ajustent
+          automatiquement selon le brut (paliers).
         </p>
       </main>
     </div>
